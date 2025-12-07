@@ -1,0 +1,335 @@
+{
+  "name": "AEJ - Surveillance Offres d'Emploi",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger - Quotidien 8h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://agenceemploijeunes.ci/site/offres-emplois",
+        "options": {
+          "headers": {
+            "headerParameters": [
+              {
+                "name": "User-Agent",
+                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+              },
+              {
+                "name": "Accept",
+                "value": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"
+              },
+              {
+                "name": "Accept-Language",
+                "value": "fr-FR,fr;q=0.9,en;q=0.8"
+              },
+              {
+                "name": "Accept-Encoding",
+                "value": "gzip, deflate, br"
+              },
+              {
+                "name": "Connection",
+                "value": "keep-alive"
+              },
+              {
+                "name": "Upgrade-Insecure-Requests",
+                "value": "1"
+              }
+            ]
+          },
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 5
+            }
+          }
+        },
+        "sendHeaders": true
+      },
+      "id": "http-request",
+      "name": "Récupérer Page Offres",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "sourceData": "html",
+        "mode": "htmlExtract",
+        "options": {
+          "extractionValues": {
+            "values": [
+              {
+                "key": "titre",
+                "cssSelector": ".job-card .job-title, .offre-titre, h3.title, .card-title",
+                "returnValue": "text"
+              },
+              {
+                "key": "lien",
+                "cssSelector": ".job-card a, .offre-lien a, .card a",
+                "returnValue": "attribute",
+                "attribute": "href"
+              },
+              {
+                "key": "datePublication",
+                "cssSelector": ".job-card .date-pub, .offre-date, .publication-date, .meta-date",
+                "returnValue": "text"
+              },
+              {
+                "key": "description",
+                "cssSelector": ".job-card .description, .offre-desc, .card-text, .excerpt",
+                "returnValue": "text"
+              },
+              {
+                "key": "dateLimite",
+                "cssSelector": ".job-card .deadline, .date-limite, .expiry-date, .deadline-date",
+                "returnValue": "text"
+              }
+            ]
+          },
+          "includeUnmatchedParents": false
+        },
+        "dataPropertyName": "offres"
+      },
+      "id": "html-extract",
+      "name": "Extraire Offres HTML",
+      "type": "n8n-nodes-base.htmlExtract",
+      "typeVersion": 1.2,
+      "position": [
+        680,
+        300
+      ],
+      "notes": "⚠️ IMPORTANT: Ajustez les sélecteurs CSS selon la structure réelle du site.\nUtilisez l'inspecteur de votre navigateur pour identifier les bonnes classes."
+    },
+    {
+      "parameters": {
+        "jsCode": "// CODE: Filtrage des offres expirées et déduplication\nconst items = $input.all();\nconst staticData = getWorkflowStaticData('global');\n\n// Initialiser la mémoire des offres déjà vues\nif (!staticData.offresSeen) {\n  staticData.offresSeen = [];\n}\n\nconst now = new Date();\nconst newOffers = [];\n\n// Fonction pour parser les dates françaises\nfunction parseDate(dateStr) {\n  if (!dateStr) return null;\n  \n  // Supprimer les espaces et mettre en minuscules\n  dateStr = dateStr.trim().toLowerCase();\n  \n  // Format: \"31 décembre 2024\" ou \"31/12/2024\" ou \"2024-12-31\"\n  const monthsFr = {\n    'janvier': 0, 'février': 1, 'mars': 2, 'avril': 3, 'mai': 4, 'juin': 5,\n    'juillet': 6, 'août': 7, 'septembre': 8, 'octobre': 9, 'novembre': 10, 'décembre': 11,\n    'jan': 0, 'fév': 1, 'mar': 2, 'avr': 3, 'jun': 5, 'jul': 6,\n    'aoû': 7, 'sep': 8, 'oct': 9, 'nov': 10, 'déc': 11\n  };\n  \n  // Format: \"31 décembre 2024\"\n  const regexFr = /(\\d{1,2})\\s+(\\w+)\\s+(\\d{4})/;\n  const matchFr = dateStr.match(regexFr);\n  if (matchFr) {\n    const day = parseInt(matchFr[1]);\n    const month = monthsFr[matchFr[2]];\n    const year = parseInt(matchFr[3]);\n    if (month !== undefined) {\n      return new Date(year, month, day);\n    }\n  }\n  \n  // Format: \"31/12/2024\" ou \"2024-12-31\"\n  const date = new Date(dateStr);\n  if (!isNaN(date.getTime())) {\n    return date;\n  }\n  \n  return null;\n}\n\n// Traiter chaque offre\nfor (const item of items) {\n  const offre = item.json.offres || item.json;\n  \n  // Créer un identifiant unique basé sur le lien ou le titre\n  const offreId = offre.lien || offre.titre || JSON.stringify(offre);\n  \n  // Vérifier si l'offre a déjà été vue\n  if (staticData.offresSeen.includes(offreId)) {\n    continue; // Ignorer les doublons\n  }\n  \n  // Vérifier la date limite\n  if (offre.dateLimite) {\n    const deadline = parseDate(offre.dateLimite);\n    if (deadline && deadline < now) {\n      continue; // Ignorer les offres expirées\n    }\n  }\n  \n  // Normaliser le lien (ajouter le domaine si nécessaire)\n  if (offre.lien && !offre.lien.startsWith('http')) {\n    offre.lien = 'https://agenceemploijeunes.ci' + (offre.lien.startsWith('/') ? '' : '/') + offre.lien;\n  }\n  \n  // Ajouter l'ID à la liste pour déduplication future\n  offre._offreId = offreId;\n  \n  // Ajouter aux nouvelles offres\n  newOffers.push({ json: offre });\n}\n\nconsole.log(`Offres trouvées: ${items.length}, Nouvelles offres: ${newOffers.length}, Déjà vues: ${staticData.offresSeen.length}`);\n\nreturn newOffers;"
+      },
+      "id": "code-filter",
+      "name": "Filtrer & Dédupliquer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        300
+      ],
+      "notesInFlow": true,
+      "notes": "Filtre les offres expirées et élimine les doublons"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-has-offers",
+      "name": "Nouvelles Offres ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// CODE: Formater les offres en HTML pour l'email\nconst items = $input.all();\n\nif (items.length === 0) {\n  return [{ json: { hasOffers: false } }];\n}\n\n// Fonction pour nettoyer et tronquer le texte\nfunction cleanText(text, maxLength = 200) {\n  if (!text) return '';\n  text = text.trim().replace(/\\s+/g, ' ');\n  if (text.length > maxLength) {\n    return text.substring(0, maxLength) + '...';\n  }\n  return text;\n}\n\n// Créer le HTML\nlet htmlContent = `\n<!DOCTYPE html>\n<html>\n<head>\n  <meta charset=\"UTF-8\">\n  <style>\n    body {\n      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;\n      line-height: 1.6;\n      color: #333;\n      max-width: 800px;\n      margin: 0 auto;\n      padding: 20px;\n      background-color: #f4f4f4;\n    }\n    .header {\n      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n      color: white;\n      padding: 30px;\n      border-radius: 10px 10px 0 0;\n      text-align: center;\n    }\n    .header h1 {\n      margin: 0;\n      font-size: 28px;\n    }\n    .summary {\n      background-color: #fff;\n      padding: 15px 30px;\n      border-left: 4px solid #667eea;\n      margin: 0;\n    }\n    .offers-container {\n      background-color: white;\n      padding: 20px 30px;\n    }\n    .offer {\n      border-left: 4px solid #10b981;\n      padding: 20px;\n      margin: 20px 0;\n      background-color: #f9fafb;\n      border-radius: 0 8px 8px 0;\n      transition: transform 0.2s;\n    }\n    .offer:hover {\n      transform: translateX(5px);\n      box-shadow: 0 4px 6px rgba(0,0,0,0.1);\n    }\n    .offer-title {\n      font-size: 20px;\n      font-weight: bold;\n      color: #1f2937;\n      margin-bottom: 10px;\n    }\n    .offer-title a {\n      color: #667eea;\n      text-decoration: none;\n    }\n    .offer-title a:hover {\n      text-decoration: underline;\n    }\n    .offer-meta {\n      display: flex;\n      gap: 20px;\n      margin: 10px 0;\n      font-size: 14px;\n      color: #6b7280;\n    }\n    .meta-item {\n      display: flex;\n      align-items: center;\n      gap: 5px;\n    }\n    .offer-description {\n      color: #4b5563;\n      margin-top: 10px;\n      font-size: 15px;\n    }\n    .deadline {\n      display: inline-block;\n      background-color: #fef3c7;\n      color: #92400e;\n      padding: 4px 12px;\n      border-radius: 12px;\n      font-size: 13px;\n      font-weight: 600;\n      margin-top: 10px;\n    }\n    .deadline.urgent {\n      background-color: #fee2e2;\n      color: #991b1b;\n    }\n    .footer {\n      background-color: #fff;\n      padding: 20px 30px;\n      text-align: center;\n      color: #6b7280;\n      font-size: 14px;\n      border-radius: 0 0 10px 10px;\n    }\n    .btn {\n      display: inline-block;\n      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n      color: white;\n      padding: 12px 30px;\n      text-decoration: none;\n      border-radius: 25px;\n      font-weight: 600;\n      margin-top: 10px;\n    }\n  </style>\n</head>\n<body>\n  <div class=\"header\">\n    <h1>🎯 Nouvelles Offres d'Emploi AEJ</h1>\n    <p style=\"margin: 10px 0 0 0; opacity: 0.9;\">Agence Emploi Jeunes de Côte d'Ivoire</p>\n  </div>\n  \n  <div class=\"summary\">\n    <p><strong>📊 ${items.length} nouvelle${items.length > 1 ? 's' : ''} offre${items.length > 1 ? 's' : ''} disponible${items.length > 1 ? 's' : ''}</strong></p>\n    <p style=\"margin: 5px 0 0 0; color: #6b7280; font-size: 14px;\">Date de vérification: ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</p>\n  </div>\n  \n  <div class=\"offers-container\">\n`;\n\n// Ajouter chaque offre\nfor (const item of items) {\n  const offre = item.json;\n  \n  // Déterminer si la deadline est urgente (moins de 7 jours)\n  let deadlineClass = '';\n  let deadlineText = offre.dateLimite || 'Non spécifiée';\n  \n  if (offre.dateLimite) {\n    const deadline = new Date(offre.dateLimite);\n    const now = new Date();\n    const daysLeft = Math.ceil((deadline - now) / (1000 * 60 * 60 * 24));\n    \n    if (daysLeft <= 7 && daysLeft > 0) {\n      deadlineClass = 'urgent';\n      deadlineText += ` (${daysLeft} jour${daysLeft > 1 ? 's' : ''} restant${daysLeft > 1 ? 's' : ''})`;\n    }\n  }\n  \n  htmlContent += `\n    <div class=\"offer\">\n      <div class=\"offer-title\">\n        ${offre.lien ? `<a href=\"${offre.lien}\" target=\"_blank\">${cleanText(offre.titre, 150)}</a>` : cleanText(offre.titre, 150)}\n      </div>\n      \n      <div class=\"offer-meta\">\n        ${offre.datePublication ? `\n        <div class=\"meta-item\">\n          <span>📅</span>\n          <span>Publié: ${cleanText(offre.datePublication, 50)}</span>\n        </div>\n        ` : ''}\n      </div>\n      \n      ${offre.description ? `\n      <div class=\"offer-description\">\n        ${cleanText(offre.description, 300)}\n      </div>\n      ` : ''}\n      \n      ${offre.dateLimite ? `\n      <div class=\"deadline ${deadlineClass}\">\n        ⏰ Date limite: ${deadlineText}\n      </div>\n      ` : ''}\n      \n      ${offre.lien ? `\n      <div style=\"margin-top: 15px;\">\n        <a href=\"${offre.lien}\" class=\"btn\" target=\"_blank\">Voir l'offre complète →</a>\n      </div>\n      ` : ''}\n    </div>\n  `;\n}\n\nhtmlContent += `\n  </div>\n  \n  <div class=\"footer\">\n    <p>Ce message a été généré automatiquement par le système de surveillance des offres d'emploi AEJ.</p>\n    <p style=\"margin-top: 10px;\">\n      <a href=\"https://agenceemploijeunes.ci/site/offres-emplois\" target=\"_blank\" style=\"color: #667eea;\">Consulter toutes les offres sur le site officiel</a>\n    </p>\n  </div>\n</body>\n</html>\n`;\n\nreturn [{\n  json: {\n    hasOffers: true,\n    count: items.length,\n    htmlContent: htmlContent,\n    subject: `🎯 ${items.length} Nouvelle${items.length > 1 ? 's' : ''} Offre${items.length > 1 ? 's' : ''} d'Emploi AEJ - ${new Date().toLocaleDateString('fr-FR')}`,\n    offers: items.map(i => i.json)\n  }\n}];"
+      },
+      "id": "code-format-html",
+      "name": "Formater Email HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "votre-email@exemple.com",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.htmlContent }}",
+        "options": {
+          "allowUnauthorizedCerts": false
+        }
+      },
+      "id": "send-email",
+      "name": "Envoyer Email Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1560,
+        220
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "notes": "⚠️ Configurez vos identifiants Gmail OAuth2 dans n8n"
+    },
+    {
+      "parameters": {
+        "jsCode": "// CODE: Mettre à jour la mémoire avec les nouvelles offres vues\nconst items = $input.all();\nconst staticData = getWorkflowStaticData('global');\n\n// Initialiser si nécessaire\nif (!staticData.offresSeen) {\n  staticData.offresSeen = [];\n}\n\n// Ajouter les IDs des nouvelles offres\nfor (const item of items) {\n  const offre = item.json;\n  if (offre._offreId && !staticData.offresSeen.includes(offre._offreId)) {\n    staticData.offresSeen.push(offre._offreId);\n  }\n}\n\n// Limiter la taille de la mémoire (garder seulement les 500 dernières offres)\nif (staticData.offresSeen.length > 500) {\n  staticData.offresSeen = staticData.offresSeen.slice(-500);\n}\n\nconsole.log(`Mémoire mise à jour. Total offres en mémoire: ${staticData.offresSeen.length}`);\n\nreturn items;"
+      },
+      "id": "code-update-memory",
+      "name": "Mettre à Jour Mémoire",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        220
+      ],
+      "notes": "Sauvegarde les IDs des offres envoyées pour éviter les doublons"
+    },
+    {
+      "parameters": {},
+      "id": "no-operation",
+      "name": "Aucune Nouvelle Offre",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        380
+      ],
+      "notes": "Le workflow se termine ici si aucune nouvelle offre"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger - Quotidien 8h": {
+      "main": [
+        [
+          {
+            "node": "Récupérer Page Offres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Récupérer Page Offres": {
+      "main": [
+        [
+          {
+            "node": "Extraire Offres HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraire Offres HTML": {
+      "main": [
+        [
+          {
+            "node": "Filtrer & Dédupliquer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtrer & Dédupliquer": {
+      "main": [
+        [
+          {
+            "node": "Nouvelles Offres ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nouvelles Offres ?": {
+      "main": [
+        [
+          {
+            "node": "Formater Email HTML",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aucune Nouvelle Offre",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formater Email HTML": {
+      "main": [
+        [
+          {
+            "node": "Envoyer Email Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envoyer Email Gmail": {
+      "main": [
+        [
+          {
+            "node": "Mettre à Jour Mémoire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-07T00:00:00.000Z",
+  "versionId": "1"
+}
